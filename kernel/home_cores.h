@@ -2,6 +2,8 @@
 
 // --home-cores: an opt-in experiment for the work SpringBoard does before the
 // compositor has a frame to report. Only the deadline crosses process boundaries.
+//
+// Dimensity 9400+ optimization: tri-cluster aware core placement
 #pragma once
 
 #include <sched.h>
@@ -42,6 +44,18 @@ inline void end() {
 
 inline bool choose(const cpu_topo::Info& info, const cpu_set_t& allowed, cpu_set_t* fast) {
   if (!info.heterogeneous) return false;
+  if (info.tri_cluster) {
+    // For tri-cluster: prefer prime core, fall back to performance cores
+    CPU_AND(fast, &allowed, &info.prime_mask);
+    if (CPU_COUNT(fast) >= 1) return true;
+    // Fall back to performance + prime
+    CPU_AND(fast, &allowed, &info.perf_mask);
+    cpu_set_t prime_allowed;
+    CPU_AND(&prime_allowed, &allowed, &info.prime_mask);
+    CPU_OR(fast, fast, &prime_allowed);
+    return CPU_COUNT(fast) >= 2 && !CPU_EQUAL(fast, &allowed);
+  }
+  // Bi-cluster: use all P-cores
   CPU_AND(fast, &allowed, &info.p_mask);
   return CPU_COUNT(fast) >= 2 && !CPU_EQUAL(fast, &allowed);
 }

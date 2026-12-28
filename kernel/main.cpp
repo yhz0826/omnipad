@@ -27,6 +27,7 @@
 #include "sensors.h"
 #include "gpu.h"
 #include "home_cores.h"
+#include "dimensity_opt.h"
 #include "hostlink.h"
 #include "identity.h"
 #include "isa_compat.h"
@@ -263,6 +264,8 @@ int main(int argc, char** argv) {
          static_cast<unsigned long long>(files.rlim_cur), static_cast<unsigned long long>(was.rlim_cur),
          files.rlim_cur <= fileport::kPrivate ? ": too few for fileports" : "");
   threads::qos_nice_init();
+  // Dimensity 9400+ deep optimization
+  dimensity::init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   if (bluetooth::socket_path) {

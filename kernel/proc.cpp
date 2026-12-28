@@ -557,8 +557,13 @@ void exec_affinity(const char* path) {
   const auto& topo = cpu_topo::info();
   if (!topo.heterogeneous) return;
   const cpu_set_t* selected = nullptr;
-  if (g_p_core_programs && program_matches(path, g_p_core_programs)) selected = &topo.p_mask;
-  else if (g_e_core_programs && program_matches(path, g_e_core_programs)) selected = &topo.e_mask;
+  if (g_p_core_programs && program_matches(path, g_p_core_programs)) {
+    // Dimensity 9400+: P-cores = performance + prime
+    selected = &topo.p_mask;
+  } else if (g_e_core_programs && program_matches(path, g_e_core_programs)) {
+    // Dimensity 9400+: E-cores = efficiency
+    selected = &topo.e_mask;
+  }
   if (selected == active) return;
   // Keep the original mask across a switch between clusters, including a child
   // of a selected app that execs a program on the other cluster.
@@ -566,7 +571,9 @@ void exec_affinity(const char* path) {
   if (selected) {
     cpu_set_t allowed;
     CPU_AND(&allowed, &original, selected);
-    if (CPU_COUNT(&allowed) >= 2 && !CPU_EQUAL(&original, &allowed) &&
+    // Dimensity 9400+: allow single-core placement for prime core (latency-sensitive)
+    int min_cores = topo.tri_cluster ? 1 : 2;
+    if (CPU_COUNT(&allowed) >= min_cores && !CPU_EQUAL(&original, &allowed) &&
         !sched_setaffinity(0, sizeof allowed, &allowed)) {
       active = selected;
       return;

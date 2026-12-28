@@ -179,25 +179,90 @@ const Entry kEntries[] = {
     {"hw.pagesize32", {0}, [] { return i64(16384); }},
     {"hw.targettype", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
     {"hw.product", {0}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().machine); }},
-    {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
-    {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
-    {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.logicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.cpusperl2", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+    {"hw.nperflevels", {0}, [] { return i32(cpu_topo::cluster_count(cpu_topo::info())); }},
+    // Dimensity 9400+ tri-cluster: 0=Performance/Prime, 1=Efficiency, 2=Prime
+    {"hw.perflevel0.name", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return str(t.tri_cluster ? "Prime" : "Performance");
+    }},
+    {"hw.perflevel0.physicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.prime_cpus : t.p_cpus);
+    }},
+    {"hw.perflevel0.logicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.prime_cpus : t.p_cpus);
+    }},
+    {"hw.perflevel0.physicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.prime_cpus : t.p_cpus);
+    }},
+    {"hw.perflevel0.logicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.prime_cpus : t.p_cpus);
+    }},
+    {"hw.perflevel0.cpusperl2", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.prime_cpus : t.p_cpus);
+    }},
     {"hw.perflevel0.l1icachesize", {0}, [] { return i32(131072); }},
     {"hw.perflevel0.l1dcachesize", {0}, [] { return i32(65536); }},
     {"hw.perflevel0.l2cachesize", {0}, [] { return i32(4194304); }},
-    {"hw.perflevel1.name", {0}, [] { return str("Efficiency"); }},
-    {"hw.perflevel1.physicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.logicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.cpusperl2", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
+    {"hw.perflevel1.name", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return str(t.tri_cluster ? "Efficiency" : "Efficiency");
+    }},
+    {"hw.perflevel1.physicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.eff_cpus : t.e_cpus);
+    }},
+    {"hw.perflevel1.logicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.eff_cpus : t.e_cpus);
+    }},
+    {"hw.perflevel1.physicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.eff_cpus : t.e_cpus);
+    }},
+    {"hw.perflevel1.logicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.eff_cpus : t.e_cpus);
+    }},
+    {"hw.perflevel1.cpusperl2", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.eff_cpus : t.e_cpus);
+    }},
     {"hw.perflevel1.l1icachesize", {0}, [] { return i32(131072); }},
     {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
     {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
+    // Dimensity 9400+ tri-cluster perflevel2 (Prime)
+    {"hw.perflevel2.name", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return str(t.tri_cluster ? "Performance" : "Performance");
+    }},
+    {"hw.perflevel2.physicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.perf_cpus : 0);
+    }},
+    {"hw.perflevel2.logicalcpu", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.perf_cpus : 0);
+    }},
+    {"hw.perflevel2.physicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.perf_cpus : 0);
+    }},
+    {"hw.perflevel2.logicalcpu_max", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.perf_cpus : 0);
+    }},
+    {"hw.perflevel2.cpusperl2", {0}, [] {
+      const auto& t = cpu_topo::info();
+      return i32(t.tri_cluster ? t.perf_cpus : 0);
+    }},
+    {"hw.perflevel2.l1icachesize", {0}, [] { return i32(131072); }},
+    {"hw.perflevel2.l1dcachesize", {0}, [] { return i32(65536); }},
+    {"hw.perflevel2.l2cachesize", {0}, [] { return i32(4194304); }},
     {"hw.optional.arm64", {0}, [] { return i32(1); }},
     {"hw.optional.neon", {0}, [] { return i32(1); }},
     {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},

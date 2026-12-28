@@ -3,6 +3,11 @@
 // Host big.LITTLE CPU topology detection for the hw.perflevel* sysctls.
 // Initialized once in main() before launchd forks so all guest processes inherit the
 // parsed cluster counts without re-reading sysfs.
+//
+// Dimensity 9400+ (MT6991) optimization: tri-cluster 1+3+4 design
+//   policy0: 4x Cortex-A720 @ 2.40 GHz (efficiency)
+//   policy4: 3x Cortex-X4 @ 3.30 GHz (performance)
+//   policy7: 1x Cortex-X925 @ 3.73 GHz (prime)
 #pragma once
 
 #include <dirent.h>
@@ -24,9 +29,17 @@ struct Info {
   int p_cpus = 1;
   int e_cpus = 0;
   bool heterogeneous = false;
+  // Tri-cluster support (Dimensity 9400+)
+  bool tri_cluster = false;
+  int prime_cpus = 0;
+  int perf_cpus = 0;
+  int eff_cpus = 0;
   cpu_set_t all_mask;
   cpu_set_t p_mask;
   cpu_set_t e_mask;
+  cpu_set_t prime_mask;
+  cpu_set_t perf_mask;
+  cpu_set_t eff_mask;
 };
 
 struct Policy {
@@ -119,9 +132,13 @@ inline Info classify(int ncpu, const Policy* policies, int npol, const cpu_set_t
   out.p_cpus = ncpu;
   out.e_cpus = 0;
   out.heterogeneous = false;
+  out.tri_cluster = false;
   CPU_ZERO(&out.all_mask);
   CPU_ZERO(&out.p_mask);
   CPU_ZERO(&out.e_mask);
+  CPU_ZERO(&out.prime_mask);
+  CPU_ZERO(&out.perf_mask);
+  CPU_ZERO(&out.eff_mask);
   for (int i = 0; i < ncpu; ++i) CPU_SET(i, &out.all_mask);
 
   if (!policies || npol <= 0) return out;
@@ -135,71 +152,123 @@ inline Info classify(int ncpu, const Policy* policies, int npol, const cpu_set_t
     return false;
   };
 
-  int valid = 0;
-  long min_khz = 0, max_khz = 0;
+  // Collect valid policies sorted by frequency
+  struct FreqPolicy {
+    long khz;
+    cpu_set_t mask;
+    int count;
+  };
+  FreqPolicy sorted[16]{};
+  int nsorted = 0;
   for (int i = 0; i < npol; ++i) {
     if (policies[i].max_khz <= 0 || !has_in_range_cpu(policies[i].mask)) continue;
-    if (min_khz == 0 || policies[i].max_khz < min_khz) min_khz = policies[i].max_khz;
-    if (policies[i].max_khz > max_khz) max_khz = policies[i].max_khz;
-    ++valid;
+    sorted[nsorted].khz = policies[i].max_khz;
+    sorted[nsorted].mask = policies[i].mask;
+    sorted[nsorted].count = policies[i].count;
+    ++nsorted;
+  }
+  // Sort by frequency ascending
+  for (int i = 1; i < nsorted; ++i) {
+    FreqPolicy key = sorted[i];
+    int j = i - 1;
+    while (j >= 0 && sorted[j].khz > key.khz) {
+      sorted[j + 1] = sorted[j];
+      --j;
+    }
+    sorted[j + 1] = key;
   }
 
-  // Need at least two distinct frequency clusters separated by at least 10% (inclusive).
-  if (valid < 2 ||
-      static_cast<uint64_t>(max_khz - min_khz) * 10 < static_cast<uint64_t>(min_khz)) {
-    return out;
-  }
+  if (nsorted < 2) return out;
 
-  // A partial or overlapping read (a policy that vanished, related_cpus listing a CPU
-  // twice) must not produce totals that disagree with the masks: count from the masks,
-  // and abandon the split entirely if any CPU is claimed by two policies.
-  cpu_set_t seen;
-  CPU_ZERO(&seen);
-  bool overlap = false;
-  for (int i = 0; i < npol; ++i) {
-    if (policies[i].max_khz <= 0 || !has_in_range_cpu(policies[i].mask)) continue;
-    // Lowest-frequency cluster(s) (within 5% of min_khz, inclusive) are efficiency cores;
-    // all faster clusters are performance cores.
-    bool is_e =
-        static_cast<uint64_t>(policies[i].max_khz - min_khz) * 20 <= static_cast<uint64_t>(min_khz);
-    for (int c = 0; c < ncpu; ++c) {
-      if (!CPU_ISSET(c, &policies[i].mask)) continue;
-      if (CPU_ISSET(c, &seen)) overlap = true;
-      CPU_SET(c, &seen);
-      if (is_e)
-        CPU_SET(c, &out.e_mask);
-      else
-        CPU_SET(c, &out.p_mask);
+  // Check for tri-cluster: 3 distinct frequency tiers
+  if (nsorted >= 3) {
+    // Check frequency separation: at least 10% between tiers
+    bool tri_ok = true;
+    for (int i = 1; i < nsorted; ++i) {
+      if (static_cast<uint64_t>(sorted[i].khz - sorted[i-1].khz) * 10 <
+          static_cast<uint64_t>(sorted[i-1].khz)) {
+        tri_ok = false;
+        break;
+      }
+    }
+    if (tri_ok) {
+      // Dimensity 9400+ style: efficiency + performance + prime
+      // Assign: lowest = efficiency, middle = performance, highest = prime
+      CPU_OR(&out.eff_mask, &out.eff_mask, &sorted[0].mask);
+      CPU_OR(&out.perf_mask, &out.perf_mask, &sorted[1].mask);
+      CPU_OR(&out.prime_mask, &out.prime_mask, &sorted[2].mask);
+      // If more than 3 clusters, merge middle ones into performance
+      for (int i = 2; i < nsorted - 1; ++i) {
+        CPU_OR(&out.perf_mask, &out.perf_mask, &sorted[i].mask);
+      }
+      out.eff_cpus = CPU_COUNT(&out.eff_mask);
+      out.perf_cpus = CPU_COUNT(&out.perf_mask);
+      out.prime_cpus = CPU_COUNT(&out.prime_mask);
+      out.tri_cluster = true;
+      out.heterogeneous = true;
+      // P-cores = performance + prime, E-cores = efficiency
+      CPU_OR(&out.p_mask, &out.perf_mask, &out.prime_mask);
+      CPU_OR(&out.e_mask, &out.e_mask, &out.eff_mask);
+      out.p_cpus = out.perf_cpus + out.prime_cpus;
+      out.e_cpus = out.eff_cpus;
     }
   }
 
-  // Require every online CPU to be covered by a policy. Hotplugged-offline CPUs whose
-  // policy vanished from sysfs go into p_mask (never e_mask, so E-core pinning only
-  // targets verified efficiency cores) so one offline core does not collapse the split.
-  bool all_online_covered = true;
-  bool seen_p = false, seen_e = false;
-  for (int c = 0; c < ncpu; ++c) {
-    if (CPU_ISSET(c, &seen)) {
-      if (CPU_ISSET(c, &out.p_mask)) seen_p = true;
-      if (CPU_ISSET(c, &out.e_mask)) seen_e = true;
-      continue;
+  // Fallback to bi-cluster if tri-cluster detection failed
+  if (!out.tri_cluster && nsorted >= 2) {
+    // Need at least two distinct frequency clusters separated by at least 10% (inclusive).
+    if (static_cast<uint64_t>(sorted[nsorted-1].khz - sorted[0].khz) * 10 >=
+        static_cast<uint64_t>(sorted[0].khz)) {
+      // Lowest-frequency cluster(s) (within 5% of min_khz, inclusive) are efficiency cores;
+      // all faster clusters are performance cores.
+      long min_khz = sorted[0].khz;
+      for (int i = 0; i < nsorted; ++i) {
+        bool is_e = static_cast<uint64_t>(sorted[i].khz - min_khz) * 20 <=
+                    static_cast<uint64_t>(min_khz);
+        if (is_e)
+          CPU_OR(&out.e_mask, &out.e_mask, &sorted[i].mask);
+        else
+          CPU_OR(&out.p_mask, &out.p_mask, &sorted[i].mask);
+      }
+      out.p_cpus = CPU_COUNT(&out.p_mask);
+      out.e_cpus = CPU_COUNT(&out.e_mask);
+      out.heterogeneous = true;
     }
-    if (!have_online || CPU_ISSET(c, online)) {
-      all_online_covered = false;
-      break;
-    }
-    CPU_SET(c, &out.p_mask);
   }
 
-  const int pc = CPU_COUNT(&out.p_mask), ec = CPU_COUNT(&out.e_mask);
-  if (!overlap && all_online_covered && seen_p && seen_e && pc + ec == ncpu) {
-    out.p_cpus = pc;
-    out.e_cpus = ec;
-    out.heterogeneous = true;
-  } else {
-    CPU_ZERO(&out.p_mask);
-    CPU_ZERO(&out.e_mask);
+  // Validate: check for overlaps and coverage
+  if (out.heterogeneous) {
+    cpu_set_t seen;
+    CPU_ZERO(&seen);
+    bool overlap = false;
+    for (int i = 0; i < ncpu; ++i) {
+      if (CPU_ISSET(i, &out.p_mask) && CPU_ISSET(i, &out.e_mask)) overlap = true;
+      if (CPU_ISSET(i, &out.p_mask) || CPU_ISSET(i, &out.e_mask)) {
+        if (CPU_ISSET(i, &seen)) overlap = true;
+        CPU_SET(i, &seen);
+      }
+    }
+    // Check coverage
+    bool all_covered = true;
+    for (int i = 0; i < ncpu; ++i) {
+      if (!CPU_ISSET(i, &seen)) {
+        if (have_online && CPU_ISSET(i, online)) {
+          all_covered = false;
+          break;
+        }
+      }
+    }
+    if (overlap || !all_covered) {
+      out.heterogeneous = false;
+      out.tri_cluster = false;
+      CPU_ZERO(&out.p_mask);
+      CPU_ZERO(&out.e_mask);
+      CPU_ZERO(&out.prime_mask);
+      CPU_ZERO(&out.perf_mask);
+      CPU_ZERO(&out.eff_mask);
+    }
   }
+
   return out;
 }
 
@@ -286,7 +355,10 @@ inline void init() {
   const int npol = resolve_policy_freqs(ncpu, raw, nraw, policies, 16);
 
   g_info = classify(ncpu, policies, npol, online_count > 0 ? &online_mask : nullptr);
-  if (g_info.heterogeneous) {
+  if (g_info.tri_cluster) {
+    logf("ikernel: cpu_topo: %d CPUs (%d prime, %d perf, %d eff) [tri-cluster]",
+         g_info.total, g_info.prime_cpus, g_info.perf_cpus, g_info.eff_cpus);
+  } else if (g_info.heterogeneous) {
     logf("ikernel: cpu_topo: %d CPUs (%d P, %d E)", g_info.total, g_info.p_cpus, g_info.e_cpus);
   } else {
     logf("ikernel: cpu_topo: %d CPUs (homogeneous)", g_info.total);
@@ -303,6 +375,8 @@ inline const Info& info() {
 // REALTIME, 1..6 otherwise); flags bits are COUNT_LOGICAL (0x1), REALTIME (0x2),
 // and CLUSTER_SHARED_RSRC (0x4, unsupported without cluster-shared units).
 // Returns >= 1 on success, -1 for EINVAL, or -2 for ENOTSUP.
+//
+// Dimensity 9400+ optimization: tri-cluster aware parallelism
 inline int qos_max_parallelism(const Info& t, uint64_t qos, uint64_t flags) {
   constexpr uint64_t kCountLogical = 0x1;
   constexpr uint64_t kRealtime = 0x2;
@@ -311,17 +385,25 @@ inline int qos_max_parallelism(const Info& t, uint64_t qos, uint64_t flags) {
   if (flags & kClusterShared) return -2;
   if (flags & kRealtime) {
     if (qos != 0) return -1;
-    return t.heterogeneous ? t.p_cpus : t.total;
+    // Realtime: use prime + performance cores on tri-cluster
+    return t.tri_cluster ? (t.prime_cpus + t.perf_cpus) : (t.heterogeneous ? t.p_cpus : t.total);
   }
   if (qos < 1 || qos > 6) return -1;
-  if (t.heterogeneous && qos <= 2) return t.e_cpus;
+  // QoS 1-2 (background): efficiency cores only
+  if (t.tri_cluster && qos <= 2) return t.eff_cpus;
+  // QoS 3-4 (utility): performance cores
+  if (t.tri_cluster && qos <= 4) return t.perf_cpus;
+  // QoS 5-6 (user-interactive): all cores
   return t.total;
 }
 
 // Commpage cluster count (_COMM_PAGE_CPU_CLUSTERS) and logical CPU -> cluster ID map
 // (_COMM_PAGE_CPU_TO_CLUSTER, 256-byte table). Cluster 0 is efficiency cores (or the
 // single cluster on homogeneous hosts); cluster 1 is performance cores.
-inline uint8_t cluster_count(const Info& t) { return t.heterogeneous ? 2 : 1; }
+// Dimensity 9400+: cluster 0 = efficiency, cluster 1 = performance, cluster 2 = prime
+inline uint8_t cluster_count(const Info& t) {
+  return t.tri_cluster ? 3 : (t.heterogeneous ? 2 : 1);
+}
 
 inline void fill_cpu_to_cluster(const Info& t, uint8_t* table, size_t len) {
   if (!table || len == 0) return;
@@ -330,7 +412,18 @@ inline void fill_cpu_to_cluster(const Info& t, uint8_t* table, size_t len) {
   const size_t total = t.total > 0 ? static_cast<size_t>(t.total) : 0;
   const size_t limit = total < len ? total : len;
   for (size_t c = 0; c < limit && c < static_cast<size_t>(CPU_SETSIZE); ++c) {
-    table[c] = CPU_ISSET(static_cast<int>(c), &t.p_mask) ? 1 : 0;
+    if (t.tri_cluster) {
+      // Tri-cluster: 0 = efficiency, 1 = performance, 2 = prime
+      if (CPU_ISSET(static_cast<int>(c), &t.prime_mask))
+        table[c] = 2;
+      else if (CPU_ISSET(static_cast<int>(c), &t.perf_mask))
+        table[c] = 1;
+      else
+        table[c] = 0;
+    } else {
+      // Bi-cluster: 0 = efficiency, 1 = performance
+      table[c] = CPU_ISSET(static_cast<int>(c), &t.p_mask) ? 1 : 0;
+    }
   }
 }
 

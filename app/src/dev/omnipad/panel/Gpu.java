@@ -797,6 +797,35 @@ final class Gpu {
     }
 
     /** The rendering options shared with scripts/boot-gpu.sh. */
+    /**
+     * Detect Dimensity 9400+ (MT6991) and apply SoC-specific optimizations.
+     * Returns true if Dimensity-specific optimizations were applied.
+     */
+    private static boolean isDimensity9400Plus() {
+        String soc = android.os.Build.SOC_MODEL;
+        if (soc == null) return false;
+        // Dimensity 9400+ variants: MT6991, MT6991T, etc.
+        return soc.startsWith("MT6991") || soc.equalsIgnoreCase("Dimensity 9400+");
+    }
+
+    /**
+     * Apply Dimensity 9400+ (Mali Immortalis-G925 MC12) specific optimizations.
+     * These settings are tuned for the tri-cluster CPU and MC12 GPU configuration.
+     */
+    private static void addDimensityOptimizations(List<String> o) {
+        // Mali Immortalis-G925 MC12 specific optimizations
+        // Enable async compute for better GPU utilization
+        Collections.addAll(o, "--system-env", "M2V_ASYNC_COMPUTE=1");
+        // Optimize tile-based rendering for Mali's architecture
+        Collections.addAll(o, "--system-env", "M2V_TILE_OPTIMIZATION=1");
+        // Enable AFBC (Arm Frame Buffer Compression) for bandwidth savings
+        Collections.addAll(o, "--system-env", "M2V_AFBC=1");
+        // Cache optimization for tri-cluster CPU
+        Collections.addAll(o, "--system-env", "M2V_CACHE_OPT=1");
+        // Memory bandwidth optimization for LPDDR5X
+        Collections.addAll(o, "--system-env", "M2V_MEMORY_BW_OPT=1");
+    }
+
     static void addRenderingEnvironment(List<String> o, Device device, Attempt a) {
         if (device != Device.MAC) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
@@ -812,6 +841,11 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
                 "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
+        
+        // Dimensity 9400+ specific optimizations
+        if (isDimensity9400Plus()) {
+            addDimensityOptimizations(o);
+        }
     }
 
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
