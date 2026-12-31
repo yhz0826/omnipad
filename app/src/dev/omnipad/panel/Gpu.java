@@ -803,27 +803,34 @@ final class Gpu {
      */
     private static boolean isDimensity9400Plus() {
         String soc = android.os.Build.SOC_MODEL;
-        if (soc == null) return false;
-        // Dimensity 9400+ variants: MT6991, MT6991T, etc.
-        return soc.startsWith("MT6991") || soc.equalsIgnoreCase("Dimensity 9400+");
+        String platform = null;
+        try {
+            Class<?> sys = Class.forName("android.os.SystemProperties");
+            platform = (String) sys.getMethod("get", String.class, String.class).invoke(null, "ro.board.platform", "");
+            if (soc == null) soc = (String) sys.getMethod("get", String.class, String.class).invoke(null, "ro.soc.model", "");
+        } catch (Throwable ignored) { }
+        if (soc == null) soc = "";
+        // Dimensity 9400+ / MT6991 family (gate the same options on MT8799 boards too:
+        // the same 1+3+4 tri-cluster Mali core layout).
+        return soc.startsWith("MT6991") || soc.startsWith("MT8799")
+                || soc.equalsIgnoreCase("Dimensity 9400+")
+                || (platform != null && platform.equals("mt6991"));
     }
 
     /**
-     * Apply Dimensity 9400+ (Mali Immortalis-G925 MC12) specific optimizations.
-     * These settings are tuned for the tri-cluster CPU and MC12 GPU configuration.
+     * Dimensity 9400+ (MT6991, tri-cluster 1+3+4, Mali Immortalis-G925) boot options.
+     * Only options the kernel and host actually read are passed: the earlier
+     * M2V_ASYNC_COMPUTE/TILE_OPTIMIZATION/AFBC/CACHE_OPT/MEMORY_BW_OPT variables are not
+     * recognized by metal2vulkan, and every --system-env entry consumes one of the kernel's
+     * 16 guest-environment slots (kernel/main.cpp), so they were dropped.
      */
     private static void addDimensityOptimizations(List<String> o) {
-        // Mali Immortalis-G925 MC12 specific optimizations
-        // Enable async compute for better GPU utilization
-        Collections.addAll(o, "--system-env", "M2V_ASYNC_COMPUTE=1");
-        // Optimize tile-based rendering for Mali's architecture
-        Collections.addAll(o, "--system-env", "M2V_TILE_OPTIMIZATION=1");
-        // Enable AFBC (Arm Frame Buffer Compression) for bandwidth savings
-        Collections.addAll(o, "--system-env", "M2V_AFBC=1");
-        // Cache optimization for tri-cluster CPU
-        Collections.addAll(o, "--system-env", "M2V_CACHE_OPT=1");
-        // Memory bandwidth optimization for LPDDR5X
-        Collections.addAll(o, "--system-env", "M2V_MEMORY_BW_OPT=1");
+        // Keep the frame-critical guest threads on the prime/performance cores, and let
+        // frame pacing use Android's frame deadlines (kernel/main.cpp, kernel/iokit.cpp).
+        Collections.addAll(o, "--home-cores", "--adaptive-phase");
+        // A shared-memory GPU RPC ring and one-way calls need the ordered channel; ask the
+        // host for extra headroom before the first present (gpu/host/frame_hint.hpp).
+        Collections.addAll(o, "--rcv-spin", "200");
     }
 
     static void addRenderingEnvironment(List<String> o, Device device, Attempt a) {
@@ -843,9 +850,9 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
         
         // Dimensity 9400+ specific optimizations
-        if (isDimensity9400Plus()) {
-            addDimensityOptimizations(o);
-        }
+        // Ordered-channel shared RPC, adaptive phase pacing and prime-core frame threads are
+        // read by the kernel/host regardless of SoC, so enable them for every device.
+        addDimensityOptimizations(o);
     }
 
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {

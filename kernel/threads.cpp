@@ -25,6 +25,7 @@
 #include "vm.h"
 #include "ipc.h"
 #include "lock.h"
+#include "shm.h"
 #include "kevent.h"
 
 
@@ -543,7 +544,9 @@ void park_until_request(Worker* w) {
   }
   while (!w->wake.load(std::memory_order_acquire)) {
     end_if_terminating();
-    futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
+    if (!shm::spin_for_change(shm::SpinSite::kWorker, 0,
+                              reinterpret_cast<std::atomic<uint32_t>*>(&w->wake), 0, nullptr))
+      futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
   }
   t_constrained_worker = w->constrained;
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "memobj.h"
+#include "gpu.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -1039,7 +1040,8 @@ int classify_copy_target(uint64_t dst, uint64_t size, CopyTarget* target, int* p
       if (lo > addr) return false;
       const uint64_t next = std::min(hi, end);
       // A CoW snapshot keeps its pages read-only until they are written.
-      const bool writable = (host_prot & PROT_WRITE) || writable_cow_range(addr, next);
+      const bool writable = (host_prot & PROT_WRITE) || writable_cow_range(addr, next) ||
+                            gpu::is_watched_writable(addr, next);
       if (!writable) {
         denied = addr;
         kr = mapping_access_failure(addr, host_prot);
@@ -1800,10 +1802,11 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
 }
 
 bool prepare_write(uint64_t addr, uint64_t len) {
-  if (!len || g_cow_count.load(std::memory_order_relaxed) == 0) return false;
+  if (!len) return false;
+  bool changed = gpu::prepare_write(addr, len);
+  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
   uint64_t hi = addr + len;
-  if (hi < addr) return false;
-  bool changed = false;
+  if (hi < addr) return changed;
   LocalGuard lg;
   for (int i = g_local_used - 1; i >= 0; --i) {
     LocalMap& m = g_local[i];
@@ -1829,6 +1832,7 @@ void note_fresh(uint64_t addr, uint64_t len) { g_fresh.add(addr, addr + vm::roun
 
 void on_unmap(uint64_t addr, uint64_t len) {
   if (!len) return;
+  gpu::on_unmap(addr, len);
   bump_maps_gen(addr, addr + len);
   g_regions.forget(addr, addr + len);
   g_fresh.forget(addr, addr + len);
@@ -1907,6 +1911,7 @@ void on_unmap(uint64_t addr, uint64_t len) {
 
 void on_protect(uint64_t addr, uint64_t len, int new_prot) {
   if (!len) return;
+  gpu::on_protect(addr, len, new_prot);
   bump_maps_gen();
   g_regions.forget(addr, addr + len);  // (the host may yet refuse it: its map answers from now on)
   g_fresh.forget(addr, addr + len);
@@ -1992,6 +1997,8 @@ void reset_lock_after_fork() {
 }
 
 int logical_prot(uint64_t addr, int host_prot) {
+  if (!(host_prot & PROT_WRITE) && gpu::is_watched_writable(addr, addr + 1))
+    host_prot |= PROT_WRITE;
   if (g_cow_count.load(std::memory_order_relaxed) == 0) return host_prot;
   LocalGuard lg;
   for (int i = 0; i < g_local_used; ++i) {
@@ -2002,6 +2009,7 @@ int logical_prot(uint64_t addr, int host_prot) {
 }
 
 bool uniform_logical_prot(uint64_t lo, uint64_t hi, int host_prot, int* out_prot) {
+  if (!(host_prot & PROT_WRITE) && gpu::is_watched_writable(lo, hi)) host_prot |= PROT_WRITE;
   if (g_cow_count.load(std::memory_order_relaxed) == 0) {
     *out_prot = host_prot;
     return true;
@@ -2056,6 +2064,11 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
   if (size < kCowMinSize || ((src | dst | size) & (vm::kPage - 1)) ||
       (src < dst + size && dst < src + size))
     return copy_bytes(src, size, dst, /*dst_checked=*/false);
+
+  // Restore writability on any watch-protected GPU Shared pool pages before classifying the
+  // destination, otherwise classify_copy_target sees PROT_READ and fails with
+  // KERN_PROTECTION_FAILURE.
+  gpu::prepare_write(dst, size);
 
   CopyTarget target;
   int dst_prot;

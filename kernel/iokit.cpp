@@ -3204,6 +3204,9 @@ void update_cursor_layer(const std::string& inband, uint32_t sid, size_t delta) 
 
 namespace { void reset_hid_after_fork(); }
 
+std::mutex g_color_matrix_lock;
+uint64_t g_color_matrix_gen = 0;
+
 void reset_after_fork() {
   g_iters.reset_after_fork();
   g_conns.reset_after_fork();
@@ -3219,6 +3222,8 @@ void reset_after_fork() {
     g_dt_root = g_battery = -1;
   }
   // The frame info's client is the parent: its queue, its port, its thread.
+  new (&g_color_matrix_lock) std::mutex();
+  g_color_matrix_gen = 0;
   new (&g_frame_info) FrameInfo();
   // Held, perhaps, by a thread that is not here; the swaps in it are the parent's to show.
   new (&g_swaps_lock) std::mutex();
@@ -6244,7 +6249,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             memcpy(&v, inband.data() + 8 * i, 8);
             m[i] = static_cast<float>(static_cast<double>(v) / 4294967296.0);
           }
-          hostlink::color_matrix(m);
+          uint64_t gen = 0;
+          {
+            std::lock_guard<std::mutex> hold(g_color_matrix_lock);
+            hostlink::color_matrix(m);
+            gen = ++g_color_matrix_gen;
+          }
+          gpu::color_matrix(m, gen);
         } else if (selector == 18 && scalar_out >= 1) {  // IsMainDisplay
           // The virtual framebuffer drives the sole built-in panel.
           oscal[0] = 1;

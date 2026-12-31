@@ -41,6 +41,8 @@
 #include "lock.h"
 #include "log.h"
 #include "memobj.h"
+#include "shm.h"
+#include "gpu.h"
 #include "proc.h"
 #include "sigpending.h"
 #include "threads.h"
@@ -1743,6 +1745,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       if (vm::in_guest(pc)) {
         stop_if_suspended(th, uc);
       } else if (sig == kTerminateSignal) {
+        shm::t_signals.fetch_add(1, std::memory_order_relaxed);  // ends a watch as it does a futex wait
         if (auto* word = __atomic_load_n(&th->location_wait, __ATOMIC_ACQUIRE)) {
           const int saved = errno;
           word->fetch_add(1, std::memory_order_release);
@@ -1779,6 +1782,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       }
       return;
     }
+    shm::t_signals.fetch_add(1, std::memory_order_relaxed);  // in the kernel: ends a watch (shm::spin_for_change) as it would a futex wait
     if (dsig == 20 && g_sigchld_autoreap.load(std::memory_order_acquire) &&
         !g_sigchld_caught.load(std::memory_order_acquire)) {
       return;
@@ -1809,7 +1813,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     // Lazily realize a cross-task mach_vm_map / mach_vm_remap published into this task.
     // A write into a write-protected CoW snapshot range: restore writability and retry.
     const bool handled = vm::write_held(faddr) || memobj::on_remote_fault(faddr) ||
-                         memobj::handle_write_fault(sig, si->si_code, pc, faddr);
+                         memobj::handle_write_fault(sig, si->si_code, pc, faddr) ||
+                         gpu::handle_pool_write_fault(sig, si->si_code, pc, faddr);
     errno = saved_errno;
     if (handled) return;
   }
