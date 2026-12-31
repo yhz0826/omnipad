@@ -48,10 +48,24 @@ emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's X
   iPadOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
   encrypted and will not run.) The same installer accepts IPA-format `.tipa` files.
 
+## Rendering updates from iDroid 0.13
+
+OmniPad keeps the iDroid v0.12.0 code base and merges selected rendering and GPU
+improvements from iDroid 0.13.0 into it (see release `v0.12.2-render`):
+
+- Shared-memory GPU RPC ring, ordered channel, one-way calls, shared buffer pool with
+  dma-buf hand-off and pool write-watch (kernel + host).
+- Display colour matrix pipeline (`bakedColor`, atomic `applyWithColor` /
+  `commitNativeTx`) and companion display support in the display link.
+- iDroid 0.13 GPU host, reims-vgpu library and Metal bundle (Mali r49p1 tile-image
+  fix, AFBC / shared-heap workarounds), fixing black widgets and overlays.
+- GPU host started with `--home-cores --adaptive-phase --rcv-spin 200`.
+
 ## Based on
 
 OmniPad is a fork of [iDroid](https://github.com/tiann/iDroid) v0.12.0, licensed under the
-[GNU General Public License, version 3 or later](LICENSE).
+[GNU General Public License, version 3 or later](LICENSE). Selected rendering/GPU updates
+from iDroid v0.13.0 (GPL-3.0-or-later) are merged in.
 
 The trademark requirements from iDroid's TRADEMARKS.md are satisfied:
 - Different app name (OmniPad), package name (`dev.omnipad.panel`), icon, and boot picture
